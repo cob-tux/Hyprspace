@@ -92,6 +92,55 @@ static void renderWorkspaceLabel(const std::string& text, bool active, const CBo
     overviewPass().add(makeUnique<CTexPassElement>(data));
 }
 
+
+// ---- Angled cards (Omarchy theme-switcher style) ----
+// Each thumbnail is masked to a parallelogram whose top edge is shifted right,
+// like the picker's slices (skewOffset 28 on a 432px slice, ~6.5% of height).
+// The focused workspace is full size with an accent border; the others are
+// slightly smaller and dimmed. Thumbnails never overlap.
+static constexpr double ANGLED_SKEW_RATIO     = 28.0 / 432.0;
+static constexpr double ANGLED_INACTIVE_SCALE = 0.86;
+static constexpr float  ANGLED_INACTIVE_DIM   = 0.40;
+
+// Horizontal strips approximating the parallelogram: each strip is a plain box,
+// so it can be used as a scissor clipBox. One strip per ~1px of horizontal travel.
+static std::vector<CBox> angledStrips(const CBox& box, double skew) {
+    std::vector<CBox> out;
+    const int n = std::clamp((int)std::ceil(skew), 1, 48);
+    for (int i = 0; i < n; i++) {
+        const double y0 = std::round(box.y + box.h * i / n);
+        const double y1 = std::round(box.y + box.h * (i + 1) / n);
+        if (y1 <= y0) continue;
+        const double t     = ((y0 + y1) / 2.0 - box.y) / box.h;
+        const double left  = std::round(box.x + skew * (1.0 - t));
+        const double right = std::round(box.x + box.w - skew * t);
+        out.push_back(CBox{left, y0, right - left, y1 - y0});
+    }
+    return out;
+}
+
+static void renderAngledBorder(const std::vector<CBox>& strips, const CBox& box, double skew, double bw, CHyprColor color) {
+    if (strips.empty() || bw <= 0) return;
+    for (const auto& st : strips) {
+        renderRect(CBox{st.x, st.y, bw, st.h}, color);
+        renderRect(CBox{st.x + st.w - bw, st.y, bw, st.h}, color);
+    }
+    renderRect(CBox{std::round(box.x + skew), box.y, std::round(box.w - skew), bw}, color);
+    renderRect(CBox{box.x, box.y + box.h - bw, std::round(box.w - skew), bw}, color);
+}
+
+static CHyprColor hyprActiveBorderColor() {
+    static auto PACTIVE = CConfigValue<Config::IComplexConfigValue>("general:col.active_border");
+    if (PACTIVE.good()) {
+        const auto base = PACTIVE.ptr();
+        if (base && base->getDataType() == Config::CVD_TYPE_GRADIENT) {
+            const auto* grad = static_cast<Config::CGradientValueData*>(base);
+            if (!grad->m_colors.empty()) return grad->m_colors[0];
+        }
+    }
+    return CHyprColor(0.9, 0.76, 0.49, 1.0);
+}
+
 void renderWindowStub(PHLWINDOW pWindow, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspaceOverride, CBox rectOverride, CBox clipBox, const Time::steady_tp& time) {
     if (!pWindow || !pMonitor || !pWorkspaceOverride) return;
     if (!pWindow->mapped() || !pWindow->wlSurface() || !pWindow->wlSurface()->resource()) return;
@@ -333,59 +382,45 @@ void CHyprspaceWidget::draw(Render::CRenderContext& ctx) {
     for (const auto& tile : workspaces) {
         const auto ws = tile.special ? findDefaultSpecialWorkspace() : findNumberedWorkspace(tile.numbered);
         const bool activeTile = tile.special ? (ws && ws == owner->m_activeSpecialWorkspace) : (ws == owner->m_activeWorkspace);
-        CBox curWorkspaceBox = {curWorkspaceRectOffsetX, curWorkspaceRectOffsetY, workspaceBoxW, workspaceBoxH};
+        // slot = the full-size cell; the focused card fills it, others are shrunk inside it (no overlap)
+        const CBox slotBox = {curWorkspaceRectOffsetX, curWorkspaceRectOffsetY, workspaceBoxW, workspaceBoxH};
+        const double tileScale  = activeTile ? 1.0 : ANGLED_INACTIVE_SCALE;
+        const double tileFactor = monitorSizeScaleFactor * tileScale;
+        CBox curWorkspaceBox = {slotBox.x + slotBox.w * (1.0 - tileScale) / 2.0, slotBox.y + slotBox.h * (1.0 - tileScale) / 2.0, slotBox.w * tileScale, slotBox.h * tileScale};
+        const double skew = std::round(curWorkspaceBox.h * ANGLED_SKEW_RATIO);
+        const auto strips = angledStrips(curWorkspaceBox, skew);
 
-        // workspace number (or name) label above the box
+        // workspace number (or name) label above the slot, all on one row
         {
             std::string label = tile.special ? "Special" : std::to_string(tile.numbered);
             if (ws && !tile.special && !ws->displayName().empty()) label = ws->displayName();
-            renderWorkspaceLabel(label, activeTile, curWorkspaceBox, owner->m_scale, monitorClip);
+            renderWorkspaceLabel(label, activeTile, slotBox, owner->m_scale, monitorClip);
         }
 
-        // workspace background rect (NOT background layer) and border
-        if (activeTile) {
-            if (config.workspaceBorderSize->value() >= 1 && CHyprColor(config.workspaceActiveBorder->value()).a > 0) {
-                renderBorder(curWorkspaceBox, Config::CGradientValueData(config.workspaceActiveBorder->value()), config.workspaceBorderSize->value());
-            }
-            if (!config.disableBlur->value()) {
-                renderRectWithBlur(curWorkspaceBox, config.workspaceActiveBackground->value()); // cant really round it until I find a proper way to clip windows to a rounded rect
-            }
-            else {
-                renderRect(curWorkspaceBox, config.workspaceActiveBackground->value());
-            }
-            if (!config.drawActiveWorkspace->value()) {
-                curWorkspaceRectOffsetX += workspaceBoxW + (config.workspaceMargin->value() * owner->m_scale);
-                continue;
-            }
-        }
-        else {
-            if (config.workspaceBorderSize->value() >= 1 && CHyprColor(config.workspaceInactiveBorder->value()).a > 0) {
-                renderBorder(curWorkspaceBox, Config::CGradientValueData(config.workspaceInactiveBorder->value()), config.workspaceBorderSize->value());
-            }
-            if (!config.disableBlur->value()) {
-                renderRectWithBlur(curWorkspaceBox, config.workspaceInactiveBackground->value());
-            }
-            else {
-                renderRect(curWorkspaceBox, config.workspaceInactiveBackground->value());
-            }
+        // card background, clipped to the parallelogram
+        const CHyprColor bgColor = activeTile ? CHyprColor(config.workspaceActiveBackground->value()) : CHyprColor(config.workspaceInactiveBackground->value());
+        for (const auto& st : strips) {
+            if (!config.disableBlur->value()) renderRectWithBlur(st, bgColor);
+            else renderRect(st, bgColor);
         }
 
+        auto drawContent = [&](const CBox& clip) {
         // background and bottom layers
         if (!config.hideBackgroundLayers->value()) {
             for (auto& ls : owner->m_layerSurfaceLayers[0]) {
-                CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * (monitorSizeScaleFactor * owner->m_scale), ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * (monitorSizeScaleFactor * owner->m_scale)};
-                renderLayerStub(ls.lock(), owner, layerBox, curWorkspaceBox, time);
+                CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * (tileFactor * owner->m_scale), ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * (tileFactor * owner->m_scale)};
+                renderLayerStub(ls.lock(), owner, layerBox, clip, time);
             }
             for (auto& ls : owner->m_layerSurfaceLayers[1]) {
-                CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * (monitorSizeScaleFactor * owner->m_scale), ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * (monitorSizeScaleFactor * owner->m_scale)};
-                renderLayerStub(ls.lock(), owner, layerBox, curWorkspaceBox, time);
+                CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * (tileFactor * owner->m_scale), ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * (tileFactor * owner->m_scale)};
+                renderLayerStub(ls.lock(), owner, layerBox, clip, time);
             }
         }
 
         // the mini panel to cover the awkward empty space reserved by the panel
         if (owner->m_activeWorkspace == ws && config.affectStrut->value()) {
-            CBox miniPanelBox = {curWorkspaceRectOffsetX, curWorkspaceRectOffsetY, widgetBox.w * monitorSizeScaleFactor, widgetBox.h * monitorSizeScaleFactor};
-            if (config.onBottom->value()) miniPanelBox = {curWorkspaceRectOffsetX, curWorkspaceRectOffsetY + workspaceBoxH - widgetBox.h * monitorSizeScaleFactor, widgetBox.w * monitorSizeScaleFactor, widgetBox.h * monitorSizeScaleFactor};
+            CBox miniPanelBox = {curWorkspaceBox.x, curWorkspaceBox.y, widgetBox.w * tileFactor, widgetBox.h * tileFactor};
+            if (config.onBottom->value()) miniPanelBox = {curWorkspaceBox.x, curWorkspaceBox.y + workspaceBoxH - widgetBox.h * tileFactor, widgetBox.w * tileFactor, widgetBox.h * tileFactor};
 
             if (!config.disableBlur->value()) {
                 renderRectWithBlur(miniPanelBox, CHyprColor(0, 0, 0, 0));
@@ -402,42 +437,42 @@ void CHyprspaceWidget::draw(Render::CRenderContext& ctx) {
             for (auto& w : Desktop::windowState()->windows()) {
                 if (!w) continue;
                 if (w->m_workspace == ws && !w->isFloating()) {
-                    double wX = curWorkspaceRectOffsetX + ((w->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x - owner->m_position.x) * monitorSizeScaleFactor * owner->m_scale);
-                    double wY = curWorkspaceRectOffsetY + ((w->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y - owner->m_position.y) * monitorSizeScaleFactor * owner->m_scale);
-                    double wW = w->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x * monitorSizeScaleFactor * owner->m_scale;
-                    double wH = w->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y * monitorSizeScaleFactor * owner->m_scale;
+                    double wX = curWorkspaceBox.x + ((w->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x - owner->m_position.x) * tileFactor * owner->m_scale);
+                    double wY = curWorkspaceBox.y + ((w->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y - owner->m_position.y) * tileFactor * owner->m_scale);
+                    double wW = w->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x * tileFactor * owner->m_scale;
+                    double wH = w->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y * tileFactor * owner->m_scale;
                     if (!(wW > 0 && wH > 0)) continue;
                     CBox curWindowBox = {wX, wY, wW, wH};
                     //g_pHyprOpenGL->renderRectWithBlur(&curWindowBox, CHyprColor(0, 0, 0, 0));
-                    renderWindowStub(w, owner, owner->m_activeWorkspace, curWindowBox, curWorkspaceBox, time);
+                    renderWindowStub(w, owner, owner->m_activeWorkspace, curWindowBox, clip, time);
                 }
             }
             // draw floating windows
             for (auto& w : Desktop::windowState()->windows()) {
                 if (!w) continue;
                 if (w->m_workspace == ws && w->isFloating() && ws->getLastFocusedWindow() != w) {
-                    double wX = curWorkspaceRectOffsetX + ((w->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x - owner->m_position.x) * monitorSizeScaleFactor * owner->m_scale);
-                    double wY = curWorkspaceRectOffsetY + ((w->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y - owner->m_position.y) * monitorSizeScaleFactor * owner->m_scale);
-                    double wW = w->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x * monitorSizeScaleFactor * owner->m_scale;
-                    double wH = w->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y * monitorSizeScaleFactor * owner->m_scale;
+                    double wX = curWorkspaceBox.x + ((w->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x - owner->m_position.x) * tileFactor * owner->m_scale);
+                    double wY = curWorkspaceBox.y + ((w->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y - owner->m_position.y) * tileFactor * owner->m_scale);
+                    double wW = w->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x * tileFactor * owner->m_scale;
+                    double wH = w->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y * tileFactor * owner->m_scale;
                     if (!(wW > 0 && wH > 0)) continue;
                     CBox curWindowBox = {wX, wY, wW, wH};
                     //g_pHyprOpenGL->renderRectWithBlur(&curWindowBox, CHyprColor(0, 0, 0, 0));
-                    renderWindowStub(w, owner, owner->m_activeWorkspace, curWindowBox, curWorkspaceBox, time);
+                    renderWindowStub(w, owner, owner->m_activeWorkspace, curWindowBox, clip, time);
                 }
             }
             // draw last focused floating window on top
             if (ws->getLastFocusedWindow())
                 if (ws->getLastFocusedWindow()->isFloating()) {
                     const auto w = ws->getLastFocusedWindow();
-                    double wX = curWorkspaceRectOffsetX + ((w->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x - owner->m_position.x) * monitorSizeScaleFactor * owner->m_scale);
-                    double wY = curWorkspaceRectOffsetY + ((w->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y - owner->m_position.y) * monitorSizeScaleFactor * owner->m_scale);
-                    double wW = w->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x * monitorSizeScaleFactor * owner->m_scale;
-                    double wH = w->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y * monitorSizeScaleFactor * owner->m_scale;
-                    if (!(wW > 0 && wH > 0)) continue;
+                    double wX = curWorkspaceBox.x + ((w->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x - owner->m_position.x) * tileFactor * owner->m_scale);
+                    double wY = curWorkspaceBox.y + ((w->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y - owner->m_position.y) * tileFactor * owner->m_scale);
+                    double wW = w->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x * tileFactor * owner->m_scale;
+                    double wH = w->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y * tileFactor * owner->m_scale;
+                    if (wW > 0 && wH > 0) {
                     CBox curWindowBox = {wX, wY, wW, wH};
                     //g_pHyprOpenGL->renderRectWithBlur(&curWindowBox, CHyprColor(0, 0, 0, 0));
-                    renderWindowStub(w, owner, owner->m_activeWorkspace, curWindowBox, curWorkspaceBox, time);
+                    renderWindowStub(w, owner, owner->m_activeWorkspace, curWindowBox, clip, time); }
                 }
         }
 
@@ -445,17 +480,35 @@ void CHyprspaceWidget::draw(Render::CRenderContext& ctx) {
             // this layer is hidden for real workspace when panel is displayed
             if (!config.hideTopLayers->value())
                 for (auto& ls : owner->m_layerSurfaceLayers[2]) {
-                    CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * (monitorSizeScaleFactor * owner->m_scale), ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * (monitorSizeScaleFactor * owner->m_scale)};
-                    renderLayerStub(ls.lock(), owner, layerBox, curWorkspaceBox, time);
+                    CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * (tileFactor * owner->m_scale), ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * (tileFactor * owner->m_scale)};
+                    renderLayerStub(ls.lock(), owner, layerBox, clip, time);
                 }
 
             if (!config.hideOverlayLayers->value())
                 for (auto& ls : owner->m_layerSurfaceLayers[3]) {
-                    CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * (monitorSizeScaleFactor * owner->m_scale), ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * (monitorSizeScaleFactor * owner->m_scale)};
-                    renderLayerStub(ls.lock(), owner, layerBox, curWorkspaceBox, time);
+                    CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * (tileFactor * owner->m_scale), ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * (tileFactor * owner->m_scale)};
+                    renderLayerStub(ls.lock(), owner, layerBox, clip, time);
                 }
         }
 
+
+        };
+
+        if (!(activeTile && !config.drawActiveWorkspace->value()))
+            for (const auto& st : strips)
+                drawContent(st);
+
+        if (!activeTile)
+            for (const auto& st : strips)
+                renderRect(st, CHyprColor(0, 0, 0, ANGLED_INACTIVE_DIM));
+
+        if (activeTile)
+            renderAngledBorder(strips, curWorkspaceBox, skew, std::round(3 * owner->m_scale), hyprActiveBorderColor());
+        else
+            renderAngledBorder(strips, curWorkspaceBox, skew, std::max<double>(1.0, std::round(1 * owner->m_scale)), CHyprColor(1, 1, 1, 0.28));
+
+        // hit-testing uses the whole slot, so clicking anywhere in the card's area selects it
+        curWorkspaceBox = slotBox;
 
         // Resets workspaceBox to scaled absolute coordinates for input detection.
         // While rendering is done in pixel coordinates, input detection is done in
