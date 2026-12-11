@@ -1,3 +1,80 @@
+# Hyprspace (fork with angled overview)
+
+> This is a fork of [KZDKM/Hyprspace](https://github.com/KZDKM/Hyprspace) with a few changes to the workspace overview. All credit for the original plugin goes to [KZDKM](https://github.com/KZDKM) and the Hyprspace contributors. The upstream README follows below.
+
+## What this fork adds
+
+- **Workspace number labels:** each workspace's number is drawn centered above its thumbnail, in white on a faint dark pill, and bold for the active workspace. The label band is carved out of the panel height, so `panelHeight` keeps its meaning.
+- **Fractional-scale layer fix:** on monitors with fractional scaling (for example 1.6), layer surfaces such as the top bar were drawn too large and shifted inside the thumbnails. They are now scaled with the rest of the thumbnail, so each thumbnail looks like a small copy of the real desktop.
+- **Angled cards:** the workspace thumbnails are drawn as slanted parallelogram cards, inspired by the look of Omarchy's theme switcher, with normal spacing and no overlap. The focused workspace is drawn full size with the active border colour; the other workspaces are slightly smaller and dimmed.
+
+The changes are three commits on the `angled-overview` branch, applied on top of upstream commit `8345bf6`.
+
+**Tested on:** Hyprland 0.57.2 with the Lua configuration, on aarch64 (Asahi Linux).
+
+## Example Lua configuration
+
+Save this as `~/.config/hypr/overview.lua` and add `require("hypr.overview")` to `hyprland.lua`:
+
+```lua
+local HYPRSPACE = os.getenv("HOME") .. "/.local/lib/hyprland-plugins/Hyprspace.so"
+
+local f = io.open(HYPRSPACE, "r")
+if f then
+  f:close()
+  hl.plugin.load(HYPRSPACE)
+end
+
+local function toggle_overview()
+  if hl.plugin and hl.plugin.overview then
+    hl.plugin.overview.toggle()
+  end
+end
+
+if hl.plugin and hl.plugin.overview then
+  hl.config({
+    plugin = {
+      overview = {
+        -- Use Hyprland's own gesture handling below instead of the plugin's swipe handler.
+        disableGestures = true,
+        -- Don't reserve the panel's height while open; otherwise windows and the bar shift
+        -- and the thumbnails look squashed.
+        affectStrut = false,
+        -- Don't draw overlay layers (notifications, pickers) inside thumbnails.
+        hideOverlayLayers = true,
+        -- Lets five workspaces fit across a 2560px-wide screen (default 250).
+        panelHeight = 236,
+      },
+    },
+  })
+end
+
+-- SUPER + E opens/closes the overview. Click a workspace to switch, Esc to close.
+hl.bind("SUPER + E", function() toggle_overview() end)
+
+-- Three-finger swipe up opens the overview. Clear any existing binding for that gesture first.
+hl.gesture({ fingers = 3, direction = "up", action = "unset" })
+hl.gesture({ fingers = 3, direction = "up", action = toggle_overview })
+```
+
+On Omarchy, the keybind can instead be written as `o.bind("SUPER + E", "Overview", toggle_overview)`.
+
+## Building
+
+Install the Hyprland headers, then from the repository directory:
+
+```
+make all
+mkdir -p ~/.local/lib/hyprland-plugins
+cp Hyprspace.so ~/.local/lib/hyprland-plugins/
+```
+
+Load it with `hyprctl plugin load ~/.local/lib/hyprland-plugins/Hyprspace.so`, or log in again if the config loads it. Plugins must be rebuilt after every Hyprland update.
+
+You can also use hyprpm with this fork: `hyprpm add https://github.com/cob-tux/Hyprspace`.
+
+---
+
 # Hyprspace
 
 A plugin for Hyprland that implements a workspace overview feature similar to that of KDE Plasma, GNOME and macOS, aimed to provide a efficient way of workspace and window management.
