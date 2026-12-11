@@ -5,6 +5,10 @@
 #include <hyprland/src/helpers/memory/Memory.hpp>
 #include <hyprland/src/config/shared/complex/ComplexDataTypes.hpp>
 #include <hyprland/src/render/pass/RectPassElement.hpp>
+#include <hyprland/src/render/pass/TexPassElement.hpp>
+#include <hyprland/src/render/Texture.hpp>
+#include <map>
+#include <string>
 #include <hyprland/src/render/pass/BorderPassElement.hpp>
 #include <hyprland/src/render/pass/SurfacePassElement.hpp>
 #include <hyprland/src/render/pass/RendererHintsPassElement.hpp>
@@ -49,6 +53,43 @@ void renderBorder(CBox box, const Config::CGradientValueData& gradient, int size
     data.a = 1.f;
     data.borderSize = size;
     overviewPass().add(makeUnique<CBorderPassElement>(data));
+}
+
+
+// Workspace number labels, drawn centered above each workspace box.
+// The label band (logical px) is carved out of the panel height, so panelHeight is unchanged.
+static constexpr double WS_LABEL_HEIGHT = 24.0;
+static constexpr int    WS_LABEL_FONT   = 12;
+
+// Rendered text textures, cached per text/size/colour. Intentionally never freed:
+// destroying GL textures during static teardown (plugin unload) is not safe.
+static SP<Render::ITexture> workspaceLabelTexture(const std::string& text, int px, bool active) {
+    static auto* cache = new std::map<std::string, SP<Render::ITexture>>();
+    const std::string key = text + "|" + std::to_string(px) + "|" + (active ? "a" : "i");
+    if (auto it = cache->find(key); it != cache->end()) return it->second;
+    const CHyprColor color = active ? CHyprColor(1.0, 1.0, 1.0, 1.0) : CHyprColor(1.0, 1.0, 1.0, 0.72);
+    auto tex = g_pHyprRenderer->renderText(text, color, px, false, "Sans", 0, active ? 700 : 500);
+    if (cache->size() > 128) cache->clear();
+    (*cache)[key] = tex;
+    return tex;
+}
+
+static void renderWorkspaceLabel(const std::string& text, bool active, const CBox& wsBox, double scale, const CBox& clip) {
+    const double bandPx = WS_LABEL_HEIGHT * scale;
+    auto tex = workspaceLabelTexture(text, std::round(WS_LABEL_FONT * scale), active);
+    if (!tex || !tex->ok() || tex->m_size.x < 1 || tex->m_size.y < 1) return;
+
+    const double padX = 8 * scale, padY = 2 * scale;
+    CBox texBox = {wsBox.x + (wsBox.w - tex->m_size.x) / 2.0, wsBox.y - bandPx + (bandPx - tex->m_size.y) / 2.0, tex->m_size.x, tex->m_size.y};
+    CBox pill   = {texBox.x - padX, texBox.y - padY, texBox.w + 2 * padX, texBox.h + 2 * padY};
+    renderRect(pill, CHyprColor(0.0, 0.0, 0.0, active ? 0.45 : 0.30));
+
+    CTexPassElement::SRenderData data;
+    data.tex     = tex;
+    data.box     = texBox;
+    data.a       = 1.F;
+    data.clipBox = clip;
+    overviewPass().add(makeUnique<CTexPassElement>(data));
 }
 
 void renderWindowStub(PHLWINDOW pWindow, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspaceOverride, CBox rectOverride, CBox clipBox, const Time::steady_tp& time) {
@@ -277,12 +318,12 @@ void CHyprspaceWidget::draw(Render::CRenderContext& ctx) {
 
     // render workspace boxes
     int wsCount = workspaces.size();
-    double monitorSizeScaleFactor = ((config.panelHeight->value() - 2 * config.workspaceMargin->value()) / (owner->m_transformedSize.y)) * owner->m_scale; // scale box with panel height
+    double monitorSizeScaleFactor = ((config.panelHeight->value() - 2 * config.workspaceMargin->value() - WS_LABEL_HEIGHT) / (owner->m_transformedSize.y)) * owner->m_scale; // scale box with panel height
     double workspaceBoxW = owner->m_transformedSize.x * monitorSizeScaleFactor;
     double workspaceBoxH = owner->m_transformedSize.y * monitorSizeScaleFactor;
     double workspaceGroupWidth = workspaceBoxW * wsCount + (config.workspaceMargin->value() * owner->m_scale) * (wsCount - 1);
     double curWorkspaceRectOffsetX = config.centerAligned->value() ? workspaceScrollOffset->value() + (widgetBox.w / 2.) - (workspaceGroupWidth / 2.) : workspaceScrollOffset->value() + config.workspaceMargin->value();
-    double curWorkspaceRectOffsetY = !config.onBottom->value() ? (((config.reservedArea->value() + config.workspaceMargin->value()) * owner->m_scale) - curYOffset->value()) : (owner->m_transformedSize.y - ((config.reservedArea->value() + config.workspaceMargin->value()) * owner->m_scale) - workspaceBoxH + curYOffset->value());
+    double curWorkspaceRectOffsetY = !config.onBottom->value() ? (((config.reservedArea->value() + config.workspaceMargin->value() + WS_LABEL_HEIGHT) * owner->m_scale) - curYOffset->value()) : (owner->m_transformedSize.y - ((config.reservedArea->value() + config.workspaceMargin->value()) * owner->m_scale) - workspaceBoxH + curYOffset->value());
     double workspaceOverflowSize = std::max<double>(((workspaceGroupWidth - widgetBox.w) / 2) + (config.workspaceMargin->value() * owner->m_scale), 0);
 
     *workspaceScrollOffset = std::clamp<double>(workspaceScrollOffset->goal(), -workspaceOverflowSize, workspaceOverflowSize);
@@ -292,6 +333,13 @@ void CHyprspaceWidget::draw(Render::CRenderContext& ctx) {
         const auto ws = tile.special ? findDefaultSpecialWorkspace() : findNumberedWorkspace(tile.numbered);
         const bool activeTile = tile.special ? (ws && ws == owner->m_activeSpecialWorkspace) : (ws == owner->m_activeWorkspace);
         CBox curWorkspaceBox = {curWorkspaceRectOffsetX, curWorkspaceRectOffsetY, workspaceBoxW, workspaceBoxH};
+
+        // workspace number (or name) label above the box
+        {
+            std::string label = tile.special ? "Special" : std::to_string(tile.numbered);
+            if (ws && !tile.special && !ws->displayName().empty()) label = ws->displayName();
+            renderWorkspaceLabel(label, activeTile, curWorkspaceBox, owner->m_scale, monitorClip);
+        }
 
         // workspace background rect (NOT background layer) and border
         if (activeTile) {
