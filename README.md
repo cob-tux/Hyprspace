@@ -7,6 +7,7 @@
 - **Workspace number labels:** each workspace's number is drawn centered above its thumbnail, in white on a faint dark pill, and bold for the active workspace. The label band is carved out of the panel height, so `panelHeight` keeps its meaning.
 - **Fractional-scale layer fix:** on monitors with fractional scaling (for example 1.6), layer surfaces such as the top bar were drawn too large and shifted inside the thumbnails. They are now scaled with the rest of the thumbnail, so each thumbnail looks like a small copy of the real desktop.
 - **Angled cards:** the workspace thumbnails are drawn as slanted parallelogram cards, inspired by the look of Omarchy's theme switcher, with normal spacing and no overlap. The focused workspace is drawn full size with the active border colour; the other workspaces are slightly smaller and dimmed.
+- **Lower GPU use:** the angled cards now render each workspace only once per frame and mask it to the slanted shape with a one-pass parallelogram mesh, instead of redrawing it for every strip. At rest the overview also redraws only the panel area, so the GPU does much less work while the overview is open.
 
 The changes are three commits on the `angled-overview` branch (the default branch of this fork), applied on top of upstream commit `8345bf6`.
 

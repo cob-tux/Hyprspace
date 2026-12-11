@@ -12,6 +12,10 @@
 #include <hyprland/src/render/pass/BorderPassElement.hpp>
 #include <hyprland/src/render/pass/SurfacePassElement.hpp>
 #include <hyprland/src/render/pass/RendererHintsPassElement.hpp>
+#include <hyprland/src/render/pass/ClearPassElement.hpp>
+#include <hyprland/src/render/OpenGL.hpp>
+#include <hyprland/src/render/Renderer.hpp>
+#include <hyprland/src/helpers/DeformableMesh.hpp>
 #include <hyprland/src/state/WorkspaceState.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprlang.hpp>
@@ -129,6 +133,99 @@ static void renderAngledBorder(const std::vector<CBox>& strips, const CBox& box,
     renderRect(CBox{box.x, box.y + box.h - bw, std::round(box.w - skew), bw}, color);
 }
 
+// One card = one sub-pass (wallpaper/layers + windows + tint) rendered ONCE into a
+// monitor-sized work framebuffer, then composited with a single 2-triangle
+// parallelogram mesh. Replaces v1, which re-rendered the whole workspace once per
+// horizontal strip (~20 strips per card) and added a live-blur rect per strip.
+class CHyprspaceAngledCardElement : public IPassElement {
+  public:
+    struct SData {
+        UP<Render::CRenderPass> pass;
+        CBox                    box;  // card rect the parallelogram is cut from, monitor-local physical px
+        CBox                    clip; // pixel-aligned bounds the sub-pass renders into
+        double                  skew = 0;
+    };
+
+    CHyprspaceAngledCardElement(SData&& data) : m_data(std::move(data)) {}
+    virtual ~CHyprspaceAngledCardElement() = default;
+
+    virtual bool needsLiveBlur(Render::CRenderContext& ctx) { return false; }
+    virtual bool needsPrecomputeBlur(Render::CRenderContext& ctx) { return false; }
+    virtual bool undiscardable(Render::CRenderContext& ctx) { return true; }
+    virtual const char* passName() { return "CHyprspaceAngledCardElement"; }
+    virtual ePassElementType type() { return EK_CUSTOM; }
+    virtual std::optional<CBox> boundingBox(Render::CRenderContext& ctx) {
+        if (!ctx.m_data.pMonitor) return std::nullopt;
+        return m_data.clip.copy().scale(1.0 / ctx.m_data.pMonitor->m_scale).expand(2).round();
+    }
+    virtual CRegion opaqueRegion(Render::CRenderContext& ctx) { return {}; }
+
+    virtual std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) {
+        if (!m_data.pass || m_data.box.w < 2 || m_data.box.h < 2 || !ctx.m_data.pMonitor) return {};
+        const auto pMonitor = ctx.m_data.pMonitor.lock();
+        if (!pMonitor) return {};
+
+        const CBox    B = m_data.box;
+        const CBox    C = m_data.clip;
+        const CRegion cardDamage = ctx.m_data.damage.copy().intersect(CBox{C.x, C.y, C.w, C.h});
+        if (cardDamage.empty()) return {};
+
+        SP<Render::IFramebuffer> fb;
+        if (g_pHyprRenderer->type() == Render::IHyprRenderer::RT_GL && Render::GL::g_pHyprOpenGL)
+            fb = g_pHyprRenderer->getWorkBuffer(ctx);
+
+        if (!fb || !fb->isAllocated()) {
+            // fallback: unmasked (rectangular) card, still one render
+            auto state = ctx.saveDrawState();
+            ctx.m_data.noSimplify = true;
+            m_data.pass->render(ctx, cardDamage);
+            return {};
+        }
+
+        const Vector2D fbSize = pMonitor->m_transformedSize;
+        {
+            Render::GL::CFramebufferBindingGuard bindings{g_pHyprRenderer->glBackend()};
+            auto                                 state = ctx.saveDrawState();
+            g_pHyprRenderer->bindFB(ctx, fb);
+            ctx.m_data.surface.reset();
+            ctx.m_data.clipBox                    = {};
+            ctx.m_data.damage                     = cardDamage;
+            ctx.m_data.transformDamage            = false;
+            ctx.m_data.fbSize                     = fbSize;
+            ctx.m_data.renderModif                = {};
+            ctx.m_data.noSimplify                 = true;
+            ctx.m_data.renderingTransformedSource = false;
+            g_pHyprRenderer->setProjectionType(ctx, Render::RPT_EXPORT);
+            g_pHyprRenderer->draw(ctx, CClearPassElement::SClearData{CHyprColor(0, 0, 0, 0)});
+            // Surfaces map the pass damage through their scale/translate render
+            // modifiers, so hand the sub-pass whole-target damage; every element
+            // carries clipBox = card bounds, and only the card area is sampled.
+            const CRegion fullDamage = CRegion{CBox{{0, 0}, fbSize}};
+            ctx.m_data.damage        = fullDamage;
+            m_data.pass->render(ctx, fullDamage);
+        }
+
+        auto tex = fb->getTexture();
+        if (!tex || !tex->ok()) return {};
+
+        const double s  = std::clamp(m_data.skew / B.w, 0.0, 0.5);
+        const auto   uv = [&](double x, double y) -> SMeshRenderVertex {
+            return {.x = (float)x, .y = (float)y, .u = (float)((B.x + x * B.w) / fbSize.x), .v = (float)((B.y + y * B.h) / fbSize.y)};
+        };
+        const auto TL = uv(s, 0), TR = uv(1, 0), BR = uv(1 - s, 1), BL = uv(0, 1);
+        const std::vector<SMeshRenderVertex> verts = {TL, BL, TR, TR, BL, BR};
+
+        const auto savedModif   = ctx.m_data.renderModif;
+        ctx.m_data.renderModif  = {};
+        Render::GL::g_pHyprOpenGL->renderTextureMesh(ctx, tex, B, verts,
+                                                     Render::GL::CHyprOpenGLImpl::STextureRenderData{.damage = &cardDamage, .a = 1.F, .allowCustomUV = true});
+        ctx.m_data.renderModif = savedModif;
+        return {};
+    }
+
+    SData m_data;
+};
+
 static CHyprColor hyprActiveBorderColor() {
     static auto PACTIVE = CConfigValue<Config::IComplexConfigValue>("general:col.active_border");
     if (PACTIVE.good()) {
@@ -166,7 +263,9 @@ void renderWindowStub(PHLWINDOW pWindow, PHLMONITOR pMonitor, PHLWORKSPACE pWork
         overviewPass().add(makeUnique<CRendererHintsPassElement>(CRendererHintsPassElement::SData{.renderModif = Render::SRenderModifData{}}));
     });
 
-    g_pHyprRenderer->damageWindow(pWindow);
+    // (v2) no per-window damageWindow() here: it re-damaged every real window each
+    // frame, forcing a full-screen redraw under the panel. The panel damage in
+    // draw() already refreshes the thumbnails.
 
     CSurfacePassElement::SRenderData renderdata = {pMonitor, time};
     renderdata.pos                  = oRealPosition + pWindow->presentation().floatingOffset();
@@ -311,10 +410,16 @@ void CHyprspaceWidget::draw(Render::CRenderContext& ctx) {
     //CBox damageBox = {0, (Config::onBottom * (owner->m_transformedSize.y - ((Config::panelHeight + Config::reservedArea)))) - (bottomInvert * curYOffset->value()), owner->m_transformedSize.x, (Config::panelHeight + Config::reservedArea) * owner->m_scale};
 
     //owner->addDamage(damageBox);
-    g_pHyprRenderer->damageMonitor(owner);
-
-    // damage the entire monitor to ensure full redraw during overview
-    g_pHyprRenderer->damageMonitor(owner);
+    // (v2) While the panel slides or scrolls, damage the whole monitor; at rest only
+    // the panel strip is redrawn each frame (keeps thumbnails live without
+    // re-rendering the entire desktop underneath at 2560x1600 every frame).
+    if (curYOffset->isBeingAnimated() || workspaceScrollOffset->isBeingAnimated())
+        g_pHyprRenderer->damageMonitor(owner);
+    else {
+        const double panelH = config.panelHeight->value() + config.reservedArea->value() + std::max<int>(0, config.panelBorderWidth->value()) + 4;
+        const double panelY = config.onBottom->value() ? owner->m_position.y + owner->m_size.y - panelH : owner->m_position.y;
+        g_pHyprRenderer->damageBox(CBox{owner->m_position.x, panelY, owner->m_size.x, panelH});
+    }
 
     // the list of workspaces to show
     std::vector<SOverviewWorkspace> workspaces;
@@ -399,10 +504,6 @@ void CHyprspaceWidget::draw(Render::CRenderContext& ctx) {
 
         // card background, clipped to the parallelogram
         const CHyprColor bgColor = activeTile ? CHyprColor(config.workspaceActiveBackground->value()) : CHyprColor(config.workspaceInactiveBackground->value());
-        for (const auto& st : strips) {
-            if (!config.disableBlur->value()) renderRectWithBlur(st, bgColor);
-            else renderRect(st, bgColor);
-        }
 
         auto drawContent = [&](const CBox& clip) {
         // background and bottom layers
@@ -494,13 +595,23 @@ void CHyprspaceWidget::draw(Render::CRenderContext& ctx) {
 
         };
 
-        if (!(activeTile && !config.drawActiveWorkspace->value()))
-            for (const auto& st : strips)
-                drawContent(st);
-
-        if (!activeTile)
-            for (const auto& st : strips)
-                renderRect(st, CHyprColor(0, 0, 0, ANGLED_INACTIVE_DIM));
+        // Build the card's sub-pass (tint, content once, dim), then mask it to the
+        // parallelogram in one composite. The card background is drawn as a plain
+        // tint inside the card: the wallpaper covers it, and the panel behind is
+        // already blurred, so the old per-strip live blur was invisible but costly.
+        {
+            const CBox cardClip = {std::floor(curWorkspaceBox.x), std::floor(curWorkspaceBox.y), std::ceil(curWorkspaceBox.w) + 1, std::ceil(curWorkspaceBox.h) + 1};
+            auto       cardPass = makeUnique<Render::CRenderPass>();
+            {
+                auto redirect = Render::IHyprRenderer::redirectPass(overviewContext(), cardPass.get());
+                renderRect(cardClip, bgColor);
+                if (!(activeTile && !config.drawActiveWorkspace->value()))
+                    drawContent(cardClip);
+                if (!activeTile)
+                    renderRect(cardClip, CHyprColor(0, 0, 0, ANGLED_INACTIVE_DIM));
+            }
+            overviewPass().add(makeUnique<CHyprspaceAngledCardElement>(CHyprspaceAngledCardElement::SData{.pass = std::move(cardPass), .box = curWorkspaceBox, .clip = cardClip, .skew = skew}));
+        }
 
         if (activeTile)
             renderAngledBorder(strips, curWorkspaceBox, skew, std::round(3 * owner->m_scale), hyprActiveBorderColor());
