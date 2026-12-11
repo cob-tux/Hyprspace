@@ -163,12 +163,13 @@ void renderLayerStub(PHLLS pLayer, PHLMONITOR pMonitor, CBox rectOverride, CBox 
     Vector2D oRealPosition = pLayer->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
     Vector2D oSize = pLayer->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
 
-    const float curScaling = rectOverride.w / (oSize.x);
+    // rectOverride is in physical pixels, layer geometry is logical: convert like renderWindowStub does
+    const float curScaling = rectOverride.w / std::max(oSize.x * pMonitor->m_scale, 1.0);
     if (!(curScaling > 0.F) || !(rectOverride.w > 0 && rectOverride.h > 0)) return;
 
     Render::SRenderModifData renderModif;
 
-    renderModif.modifs.push_back(std::make_pair(Render::SRenderModifData::eRenderModifType::RMOD_TYPE_TRANSLATE, std::any(pMonitor->m_position + (rectOverride.pos() / curScaling) - oRealPosition)));
+    renderModif.modifs.push_back(std::make_pair(Render::SRenderModifData::eRenderModifType::RMOD_TYPE_TRANSLATE, std::any((rectOverride.pos() / curScaling) - (oRealPosition - pMonitor->m_position) * pMonitor->m_scale)));
     renderModif.modifs.push_back(std::make_pair(Render::SRenderModifData::eRenderModifType::RMOD_TYPE_SCALE, std::any(curScaling)));
     renderModif.enabled = true;
 
@@ -372,11 +373,11 @@ void CHyprspaceWidget::draw(Render::CRenderContext& ctx) {
         // background and bottom layers
         if (!config.hideBackgroundLayers->value()) {
             for (auto& ls : owner->m_layerSurfaceLayers[0]) {
-                CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * monitorSizeScaleFactor, ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * monitorSizeScaleFactor};
+                CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * (monitorSizeScaleFactor * owner->m_scale), ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * (monitorSizeScaleFactor * owner->m_scale)};
                 renderLayerStub(ls.lock(), owner, layerBox, curWorkspaceBox, time);
             }
             for (auto& ls : owner->m_layerSurfaceLayers[1]) {
-                CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * monitorSizeScaleFactor, ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * monitorSizeScaleFactor};
+                CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * (monitorSizeScaleFactor * owner->m_scale), ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * (monitorSizeScaleFactor * owner->m_scale)};
                 renderLayerStub(ls.lock(), owner, layerBox, curWorkspaceBox, time);
             }
         }
@@ -444,13 +445,13 @@ void CHyprspaceWidget::draw(Render::CRenderContext& ctx) {
             // this layer is hidden for real workspace when panel is displayed
             if (!config.hideTopLayers->value())
                 for (auto& ls : owner->m_layerSurfaceLayers[2]) {
-                    CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * monitorSizeScaleFactor, ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * monitorSizeScaleFactor};
+                    CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * (monitorSizeScaleFactor * owner->m_scale), ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * (monitorSizeScaleFactor * owner->m_scale)};
                     renderLayerStub(ls.lock(), owner, layerBox, curWorkspaceBox, time);
                 }
 
             if (!config.hideOverlayLayers->value())
                 for (auto& ls : owner->m_layerSurfaceLayers[3]) {
-                    CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * monitorSizeScaleFactor, ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * monitorSizeScaleFactor};
+                    CBox layerBox = {curWorkspaceBox.pos() + (ls->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - owner->m_position) * (monitorSizeScaleFactor * owner->m_scale), ls->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * (monitorSizeScaleFactor * owner->m_scale)};
                     renderLayerStub(ls.lock(), owner, layerBox, curWorkspaceBox, time);
                 }
         }
