@@ -66,7 +66,7 @@ Build dependencies:
 
 ### Using hyprpm instead
 
-hyprpm (Hyprland's plugin manager) also works with this fork. Its default branch is `angled-overview`, and `hyprpm.toml` pins Hyprland 0.57.2 to this fork's commit `6dfb193`, so hyprpm builds this version rather than stock upstream on 0.57.2. For other Hyprland versions hyprpm falls back to the newest commit on the default branch, which may not compile against them. The 0.57.0 pin still points at upstream's code, which is the stock plugin.
+hyprpm (Hyprland's plugin manager) also works with this fork. Its default branch is `angled-overview`, and `hyprpm.toml` pins Hyprland 0.57.2 to this fork's commit `ad94592`, so hyprpm builds this version rather than stock upstream on 0.57.2. For other Hyprland versions hyprpm falls back to the newest commit on the default branch, which may not compile against them. The 0.57.0 pin still points at upstream's code, which is the stock plugin.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cob-tux/Hyprspace/angled-overview/install.sh | bash -s -- --hyprpm

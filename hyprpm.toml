@@ -22,7 +22,7 @@ commit_pins = [
     ["a0136d8c04687bb36eb8a28eb9d1ff92aea99704", "3624878a7b6c00dfa77e351438fa209df99ad81d"], # 0.55.4
     ["36b2e0cfe0c6094dbc47bd42a437431315bb3087", "96a3b958a05a8942d26a5ec510f60217d63a7dce"], # 0.56.0
     ["0aa6745f705f2c4b0a5004eb019ef76e5bbdb426", "258b7b8bcea177e99da74946cf5cddd1dfe0e1ab"], # 0.57.0
-    ["11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947", "6dfb193ea7e932a35308894fc213b177e202c11e"], # 0.57.2 (cob-tux fork: labels, layer scale fix, angled cards)
+    ["11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947", "ad94592cfd04a109499f6629a978374765bc3da5"], # 0.57.2 (cob-tux fork: labels, layer scale fix, angled cards)
 ]
 
 [Hyprspace]
